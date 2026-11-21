@@ -1,0 +1,10 @@
+venv/
+.venv/
+data/
+weights/
+*.pth
+*.pt
+*.dcm
+__pycache__/
+*.pyc
+.vscode/

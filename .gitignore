@@ -10,3 +10,4 @@ wheels/
 *.pth
 *.pt
 *.onnx
+outputs/

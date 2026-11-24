@@ -34,7 +34,7 @@ def train(args):
         if "head" not in name and "classifier" not in name and "fc" not in name:
             param.requires_grad = False
 
-    optimizer = torch.optim.AdamW(filter(lambda p: p.requires_grad, model.parameters()), lr=1e-3)
+    optimizer = torch.optim.AdamW(filter(lambda p: p.requires_grad, model.parameters()), lr=1e-4)
     best_auroc = 0.0
 
     for epoch in range(args.epochs):
@@ -70,7 +70,7 @@ def train(args):
             for images, labels in val_loader:
                 images = images.to(device)
                 with torch.amp.autocast("cuda"):
-                    probs = torch.sigmoid(model(images)).cpu().numpy().flatten()
+                    probs = torch.sigmoid(model(images).float()).cpu().numpy().flatten()
                 val_preds.extend(probs)
                 val_targets.extend(labels.numpy())
 

@@ -74,6 +74,22 @@ def load_ground_truth(split_path: Path) -> pd.DataFrame | None:
     }).drop_duplicates(subset=["basename"])
 
 
+def load_yolo_box_scores(boxes_csv: Path, gt_df: pd.DataFrame | None) -> tuple[np.ndarray, np.ndarray] | None:
+    if not boxes_csv.exists() or gt_df is None:
+        return None
+    boxes = pd.read_csv(boxes_csv)
+    path_col = find_col(boxes, ["image_path", "path", "filename", "image"])
+    conf_col = find_col(boxes, ["confidence", "conf", "score", "prob"])
+    if path_col is None or conf_col is None:
+        return None
+    boxes["basename"] = boxes[path_col].astype(str).apply(lambda p: Path(p).name)
+    agg = boxes.groupby("basename", as_index=False)[conf_col].max()
+    merged = gt_df.merge(agg, on="basename", how="left")
+    y_true = merged["y_true"].astype(int).to_numpy()
+    y_prob = np.clip(merged[conf_col].fillna(0.0).astype(float).to_numpy(), 0.0, 1.0)
+    return y_true, y_prob
+
+
 def load_models(pred_dir: Path, split: str, gt_df: pd.DataFrame | None) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     models: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     for f in sorted(pred_dir.glob(f"*{split}*.csv")):
@@ -103,6 +119,11 @@ def load_models(pred_dir: Path, split: str, gt_df: pd.DataFrame | None) -> dict[
         if prob_cols:
             col = prob_cols[0]
             models[prettify_name(f.stem, split)] = (y_true, np.clip(df[col].astype(float).to_numpy(), 0.0, 1.0))
+
+    yolo_boxes_path = pred_dir / ("node3_val_boxes.csv" if split == "val" else "node3_yolo_boxes.csv")
+    yolo_scores = load_yolo_box_scores(yolo_boxes_path, gt_df)
+    if yolo_scores is not None:
+        models["Node 3 (YOLOv11s)"] = yolo_scores
 
     ordered = {}
     for name in ["Node 1 (DenseNet121)", "Node 2 (ConvNeXt-Tiny)", "Node 3 (YOLOv11s)", "Calibrated Ensemble"]:

@@ -1,0 +1,30 @@
+{
+  "active_nodes": [
+    "node1_densenet",
+    "node2_convnext",
+    "node3_yolo"
+  ],
+  "weights": {
+    "node1_densenet": 0.1926,
+    "node2_convnext": 0.769,
+    "node3_yolo": 0.0384
+  },
+  "threshold": 0.215,
+  "calibrators": {
+    "node1_densenet": {
+      "coef": 0.7885666125835142,
+      "intercept": -0.951385168265931,
+      "is_detector": false
+    },
+    "node2_convnext": {
+      "coef": 0.5997219802778275,
+      "intercept": -1.0756627181394285,
+      "is_detector": false
+    },
+    "node3_yolo": {
+      "coef": 1.5229044803146283,
+      "intercept": 1.7438307577404348,
+      "is_detector": true
+    }
+  }
+}

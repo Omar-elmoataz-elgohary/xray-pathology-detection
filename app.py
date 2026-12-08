@@ -1,4 +1,5 @@
-﻿import datetime
+from multiview_study import run_multiview_ui
+import datetime
 import json
 import os
 import tempfile
@@ -446,6 +447,38 @@ with gr.Blocks(title="Multi-Node X-Ray Fracture Diagnostic Suite") as demo:
                 outputs=[verdict_out, table_out, orig_out, fused_out, n1_out, n2_out, n3_out, pdf_out],
             )
 
+        with gr.Tab("Multi-View Patient Study"):
+            gr.Markdown(
+                "Upload multiple X-ray projections (**AP, Lateral, Oblique**) of the same patient limb. "
+                "Uses **Peak-Anchored Damped Corroboration** and sensitivity-favored thresholds to catch occult single-view fractures."
+            )
+            with gr.Row():
+                with gr.Column(scale=1):
+                    mv_patient_id = gr.Textbox(label="Patient / Study ID", value="Patient_001")
+                    mv_files = gr.File(
+                        label="Upload Limb Projections (2-8 X-Rays: .jpg, .png, .dcm)",
+                        file_count="multiple",
+                        file_types=[".jpg", ".jpeg", ".png", ".dcm"],
+                    )
+                    mv_run_btn = gr.Button("Compile Multi-View Patient Diagnosis", variant="primary")
+                    mv_pdf_out = gr.File(label="Download Multi-View Study PDF Report")
+
+                with gr.Column(scale=2):
+                    mv_verdict_out = gr.Markdown("Upload 2 or more projections of the limb and click **Compile Multi-View Patient Diagnosis**.")
+                    mv_table_out = gr.Dataframe(label="Per-Projection Breakdown (Ranked Highest to Lowest Suspicion)")
+
+            mv_gallery_out = gr.Gallery(
+                label="Fused Multi-Node Attention Heatmaps Across All Projections",
+                columns=3,
+                height="auto",
+            )
+
+            mv_run_btn.click(
+                fn=lambda files, pid: run_multiview_ui(ENGINE, files, pid),
+                inputs=[mv_files, mv_patient_id],
+                outputs=[mv_verdict_out, mv_table_out, mv_gallery_out, mv_pdf_out],
+            )
+
         with gr.Tab("Batch Triage Queue"):
             gr.Markdown("Prioritize multi-image studies by **Model Disagreement** and **Calibrated Fracture Probability**.")
             batch_files = gr.File(label="Upload Multiple X-Rays", file_count="multiple")
@@ -462,4 +495,5 @@ with gr.Blocks(title="Multi-Node X-Ray Fracture Diagnostic Suite") as demo:
 
 
 if __name__ == "__main__":
-    demo.launch(server_name="127.0.0.1", server_port=7860)
+    demo.launch(server_name="127.0.0.1", server_port=7860, inbrowser=True)
+

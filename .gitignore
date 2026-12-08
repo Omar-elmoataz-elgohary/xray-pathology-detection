@@ -11,3 +11,5 @@ wheels/
 *.pt
 *.onnx
 outputs/
+
+weights/*.pt

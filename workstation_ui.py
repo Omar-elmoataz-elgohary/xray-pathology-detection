@@ -1,4 +1,4 @@
-﻿import os
+import os
 import json
 import time
 import inspect
@@ -730,7 +730,6 @@ with gr.Blocks(**blocks_kwargs) as demo:
             with gr.Row():
                 with gr.Column(scale=3, elem_classes="panel-card"):
                     single_input = gr.Image(**img_kw)
-                    if _samples:
                     overlay_layers = gr.CheckboxGroup(choices=["Grad-CAM Heatmap", "YOLOv11s Bounding Boxes"], value=["Grad-CAM Heatmap", "YOLOv11s Bounding Boxes"], label="Overlay Layers")
                     cam_source = gr.Radio(choices=["Fused CAM", "Node 1: DenseNet-121", "Node 2: ConvNeXt-Tiny"], value="Fused CAM", label="Grad-CAM Source")
                     with gr.Row():

@@ -107,13 +107,13 @@ def generate_multiview_pdf(study: dict) -> str:
             fontsize=8.3, color="#334155",
         )
 
-        fig.text(0.05, 0.752, "1. RANKED STUDY PROJECTIONS (EXPLAINABILITY OVERLAYS)", fontsize=10, fontweight="bold", color="#0F172A")
+        fig.text(0.05, 0.756, "1. RANKED STUDY PROJECTIONS (EXPLAINABILITY OVERLAYS)", fontsize=10, fontweight="bold", color="#0F172A")
         n_show = min(4, study["num_views"])
         gap = 0.02
         ax_w = (0.90 - gap * (n_show - 1)) / n_show
         for idx in range(n_show):
             v = study["views"][idx]
-            ax = fig.add_axes([0.05 + idx * (ax_w + gap), 0.535, ax_w, 0.195])
+            ax = fig.add_axes([0.05 + idx * (ax_w + gap), 0.515, ax_w, 0.185])
             ax.imshow(v["fused_overlay"])
             role = "PEAK ANCHOR" if idx == 0 else f"RANK #{idx+1}"
             ax.set_title(f"{role}: {v['file_name'][:15]}\nRisk: {v['ensemble_prob']*100:.1f}%", fontsize=8, fontweight="bold", color="#0F172A", pad=4)

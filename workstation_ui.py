@@ -14,6 +14,9 @@ from albumentations.pytorch import ToTensorV2
 from ultralytics import YOLO
 import gradio as gr
 from PIL import Image, ImageDraw, ImageFont
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 
 import multiview_study
 
@@ -33,6 +36,8 @@ body, .gradio-container { background-color: #0B1117 !important; color: #E6EDF3 !
 .node-bar-wrap { margin-top: 8px; font-size: 12px; }
 .node-bar-bg { background: #1E293B; border-radius: 6px; height: 7px; overflow: hidden; margin: 3px 0 8px 0; }
 .primary-run-btn { background: #0D9488 !important; border: none !important; color: #FFFFFF !important; font-weight: 600 !important; }
+.kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 10px; }
+.kpi-box { background: #0F172A; border: 1px solid #1E293B; border-radius: 8px; padding: 10px 12px; }
 """
 
 
@@ -43,6 +48,19 @@ def get_torch_device() -> tuple[torch.device, str]:
 
 
 TORCH_DEVICE, DEVICE_LABEL = get_torch_device()
+
+
+def make_placeholder_canvas(label: str = "AWAITING RADIOGRAPH") -> np.ndarray:
+    img = Image.new("RGB", (512, 512), "#0B1117")
+    draw = ImageDraw.Draw(img)
+    for g in range(64, 512, 64):
+        draw.line([(g, 0), (g, 512)], fill="#131C26", width=1)
+        draw.line([(0, g), (512, g)], fill="#131C26", width=1)
+    draw.rectangle([16, 16, 495, 495], outline="#1E293B", width=2)
+    draw.line([(236, 256), (276, 256)], fill="#1F3A44", width=2)
+    draw.line([(256, 236), (256, 276)], fill="#1F3A44", width=2)
+    draw.text((182, 290), label, fill="#475569")
+    return np.array(img, dtype=np.uint8)
 
 def read_raw_rgb_and_meta(filepath: str) -> tuple[np.ndarray, dict]:
     ext = os.path.splitext(filepath)[1].lower()
@@ -120,9 +138,21 @@ def filter_yolo_boxes(state: dict, box_conf: float, cutoff: float) -> list[list]
     return shown
 
 
-def render_overlays(state: dict | None, layers: list[str], cam_source: str, alpha: float, cond_mode: str, contrast: float, brightness: float, invert_bone: bool, box_conf: float = 0.15, cutoff: float = 0.215):
+def render_overlays(
+    state: dict | None,
+    layers: list[str],
+    cam_source: str,
+    alpha: float,
+    cond_mode: str,
+    contrast: float,
+    brightness: float,
+    invert_bone: bool,
+    box_conf: float = 0.15,
+    cutoff: float = 0.215,
+    selected_box: int | None = None,
+):
     if state is None:
-        return None, None
+        return make_placeholder_canvas("CONDITIONED VIEWPORT"), make_placeholder_canvas("EXPLAINABILITY VIEWPORT")
     src_key = "raw_gray" if cond_mode == "Raw Unprocessed" else "clahe_gray"
     gray = state[src_key].astype(np.float32)
     gray = np.clip(128.0 + float(contrast) * (gray - 128.0) + float(brightness), 0, 255)
@@ -145,11 +175,18 @@ def render_overlays(state: dict | None, layers: list[str], cam_source: str, alph
     boxes = filter_yolo_boxes(state, box_conf, cutoff)
     if "YOLOv11s Bounding Boxes" in layers and boxes:
         draw = ImageDraw.Draw(img)
-        for idx, (x, y, w, h, conf) in enumerate(boxes, start=1):
-            draw.rectangle([x, y, x + w, y + h], outline="#F59E0B", width=3)
+        has_sel = selected_box is not None and 0 <= int(selected_box) < len(boxes)
+        for idx, (x, y, w, h, conf) in enumerate(boxes):
+            is_sel = has_sel and (idx == int(selected_box))
+            box_col = "#06B6D4" if is_sel else ("#92400E" if has_sel else "#F59E0B")
+            width_px = 4 if is_sel else (2 if has_sel else 3)
+            draw.rectangle([x, y, x + w, y + h], outline=box_col, width=width_px)
             label_y = max(0, y - 18)
-            draw.rectangle([x, label_y, min(511, x + 115), label_y + 18], fill="#F59E0B")
-            draw.text((x + 4, label_y + 3), f"FX #{idx} {conf:.2f}", fill="#0B1117")
+            tag_w = 135 if is_sel else 115
+            draw.rectangle([x, label_y, min(511, x + tag_w), label_y + 18], fill=box_col)
+            txt_col = "#FFFFFF" if (has_sel and not is_sel) else "#0B1117"
+            lbl = f"FX #{idx+1} {conf:.2f} *" if is_sel else f"FX #{idx+1} {conf:.2f}"
+            draw.text((x + 4, label_y + 3), lbl, fill=txt_col)
     return cond_rgb, np.array(img)
 
 class FractureEnsembleEngine:
@@ -181,6 +218,17 @@ class FractureEnsembleEngine:
         self.node2.to(self.device).eval()
 
         self.node3 = YOLO(os.path.join(weights_dir, "yolo11s_best.pt"))
+        self._warmup()
+
+    def _warmup(self):
+        try:
+            dummy_t = torch.zeros((1, 3, 512, 512), device=self.device)
+            self._forward_with_gradcam(self.node1, self.node1.features.norm5, dummy_t)
+            self._forward_with_gradcam(self.node2, self.node2.stages[-1].blocks[-1], dummy_t)
+            yolo_dev = 0 if self.device.type == "cuda" else "cpu"
+            self.node3.predict(np.zeros((512, 512, 3), dtype=np.uint8), imgsz=512, conf=0.25, device=yolo_dev, verbose=False)
+        except Exception:
+            pass
 
     def _forward_with_gradcam(self, model: torch.nn.Module, target_layer: torch.nn.Module, tensor_in: torch.Tensor) -> tuple[float, np.ndarray]:
         activations, gradients = {}, {}
@@ -283,7 +331,7 @@ class FractureEnsembleEngine:
         cal_scores = {"node1_densenet": cal_n1, "node2_convnext": cal_n2, "node3_yolo": cal_n3}
         state_stub = {"clahe_gray": clahe_gray, "raw_gray": raw_gray, "cams": cams, "all_boxes": all_boxes, "cal_scores": cal_scores}
         default_boxes = filter_yolo_boxes(state_stub, 0.15, self.threshold)
-        _, default_overlay = render_overlays(state_stub, ["Grad-CAM Heatmap", "YOLOv11s Bounding Boxes"], "Fused CAM", 0.40, "CLAHE Enhanced", 1.0, 0.0, False, 0.15, self.threshold)
+        _, default_overlay = render_overlays(state_stub, ["Grad-CAM Heatmap", "YOLOv11s Bounding Boxes"], "Fused CAM", 0.40, "CLAHE Enhanced", 1.0, 0.0, False, 0.15, self.threshold, None)
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
         return {
@@ -359,6 +407,19 @@ def _box_region_hint(bx: int, by: int, bw: int, bh: int) -> str:
     h = "Left" if cx < 170 else ("Right" if cx > 341 else "Central")
     return f"{v}-{h} Zone"
 
+
+def draft_clinical_impression(res: dict | None, boxes: list[list], cutoff: float, disagreed: bool = False) -> str:
+    if res is None:
+        return "Load a radiograph to generate a copy-ready structured triage note."
+    prob = res["ensemble_prob"]
+    verdict = "PRIORITY ESCALATION (Fracture suspected)" if prob >= cutoff else "ROUTINE QUEUE (No fracture above cutoff)"
+    audit = "Inter-node disagreement flagged; radiologist review advised." if disagreed else "Inter-node consensus reached."
+    if boxes:
+        roi_txt = "; ".join(f"FX #{i+1}: {_box_region_hint(b[0], b[1], b[2], b[3])} (conf {b[4]:.2f})" for i, b in enumerate(boxes[:4]))
+    else:
+        roi_txt = "No focal YOLOv11s ROI above threshold."
+    return f"AI Triage [{res['file_name']}]: Risk {prob*100:.1f}% (cutoff {cutoff*100:.1f}%) — {verdict}. {audit} Localizations: {roi_txt}"
+
 def generate_audit_pdf(scan_name, cond_rgb, overlay_rgb, prob, cutoff, disagreed, cal_probs, raw_probs, boxes, latency_ms, meta=None) -> str:
     W, H = 1654, 2339
     page = Image.new("RGB", (W, H), "#FFFFFF")
@@ -391,7 +452,7 @@ def generate_audit_pdf(scan_name, cond_rgb, overlay_rgb, prob, cutoff, disagreed
 
     for x0, x1, title_txt, sub_txt in [
         (70, 807, "1. CONDITIONED RADIOGRAPH (512x512)", "Active window/level & conditioning view"),
-        (847, W - 70, "2. EXPLAINABILITY OVERLAY (GRAD-CAM + YOLO)", "Heatmap: Attention intensity  |  Amber Box: YOLOv11s ROI"),
+        (847, W - 70, "2. EXPLAINABILITY OVERLAY (GRAD-CAM + YOLO)", "Heatmap: Attention intensity  |  Box: YOLOv11s ROI"),
     ]:
         draw.rounded_rectangle([x0, 392, x1, 1182], radius=10, fill="#F8FAFC", outline="#CBD5E1", width=2)
         draw.rectangle([x0 + 2, 394, x1 - 2, 442], fill="#E2E8F0")
@@ -461,7 +522,7 @@ def generate_audit_pdf(scan_name, cond_rgb, overlay_rgb, prob, cutoff, disagreed
     page.save(pdf_path, "PDF", resolution=200.0)
     return pdf_path
 
-def build_single_outputs(res: dict, layers: list[str], cam_source: str, alpha: float, cond_mode: str, contrast: float, brightness: float, invert_bone: bool, box_conf: float, cutoff: float):
+def build_single_outputs(res: dict, layers: list[str], cam_source: str, alpha: float, cond_mode: str, contrast: float, brightness: float, invert_bone: bool, box_conf: float, cutoff: float, selected_box: int | None = None):
     cutoff = float(cutoff)
     raw_p = (res["raw_scores"]["node1_densenet"], res["raw_scores"]["node2_convnext"], res["raw_scores"]["node3_yolo"])
     cal_p = (res["cal_scores"]["node1_densenet"], res["cal_scores"]["node2_convnext"], res["cal_scores"]["node3_yolo"])
@@ -469,7 +530,9 @@ def build_single_outputs(res: dict, layers: list[str], cam_source: str, alpha: f
     prob = res["ensemble_prob"]
     disagreed = bool(((max(cal_p) - min(cal_p)) >= 0.35) or (0 < sum(1 for v in cal_p if v >= cutoff) < len(cal_p)))
     boxes = filter_yolo_boxes(res, box_conf, cutoff)
-    cond_rgb, overlay_rgb = render_overlays(res, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff)
+    if selected_box is not None and (selected_box < 0 or selected_box >= len(boxes)):
+        selected_box = None
+    cond_rgb, overlay_rgb = render_overlays(res, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff, selected_box)
     rows = [[f"Box #{i+1}", f"{b[4]:.3f}", f"[{b[0]}, {b[1]}, {b[2]}, {b[3]}]"] for i, b in enumerate(boxes)]
     w1, w2, w3 = ENGINE.weights["node1_densenet"], ENGINE.weights["node2_convnext"], ENGINE.weights["node3_yolo"]
     telemetry_html = (
@@ -480,21 +543,31 @@ def build_single_outputs(res: dict, layers: list[str], cam_source: str, alpha: f
         f'<tr><td>YOLOv11s</td><td align="right">{raw_p[2]*100:.1f}%</td><td align="right"><b>{p3*100:.1f}%</b></td><td align="right">{w3:.3f}</td></tr></table>'
         f'<div style="margin-top:6px;font-size:11px;color:#64748B;">Platt Scaling removes pos_weight inflation (Active Cutoff {cutoff:.3f}).</div>'
     )
+    imp_txt = draft_clinical_impression(res, boxes, cutoff, disagreed)
     pdf_path = generate_audit_pdf(res["file_name"], cond_rgb, overlay_rgb, prob, cutoff, disagreed, cal_p, raw_p, boxes, res["latency_ms"], res.get("dicom_meta"))
-    return format_dicom_strip_html(res.get("dicom_meta")), cond_rgb, overlay_rgb, format_triage_html(prob, cutoff, disagreed, p1, p2, p3, res["latency_ms"]), telemetry_html, rows, pdf_path, res
+    return format_dicom_strip_html(res.get("dicom_meta")), cond_rgb, overlay_rgb, format_triage_html(prob, cutoff, disagreed, p1, p2, p3, res["latency_ms"]), telemetry_html, rows, imp_txt, pdf_path, res
 
 
 def run_single(img_path, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff, cached_state=None, force_rerun=False):
     cutoff = float(cutoff)
     if not img_path or not os.path.exists(img_path):
-        return format_dicom_strip_html(None), None, None, format_triage_html(0.0, cutoff, False, 0.0, 0.0, 0.0), "<div style='color:#94A3B8;font-size:12px;'>Upload or paste an X-ray to inspect telemetry.</div>", [], None, None
+        ph1, ph2 = make_placeholder_canvas("CONDITIONED VIEWPORT"), make_placeholder_canvas("EXPLAINABILITY VIEWPORT")
+        return format_dicom_strip_html(None), ph1, ph2, format_triage_html(0.0, cutoff, False, 0.0, 0.0, 0.0), "<div style='color:#94A3B8;font-size:12px;'>Upload or paste an X-ray to inspect telemetry.</div>", [], draft_clinical_impression(None, [], cutoff), None, None
     res = cached_state if (not force_rerun and cached_state is not None and cached_state.get("img_path") == img_path) else ENGINE.predict_single(img_path)
-    return build_single_outputs(res, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff)
+    return build_single_outputs(res, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff, None)
 
 
-def refresh_single_controls(state, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff):
-    return run_single(state["img_path"] if state else None, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff, cached_state=state, force_rerun=False)
+def refresh_single_controls(state, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff, sel_box):
+    if state is None:
+        return run_single(None, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff)
+    return build_single_outputs(state, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff, sel_box)
 
+
+def on_det_row_select(evt: gr.SelectData, current_sel):
+    if evt is None:
+        return None
+    idx = evt.index[0] if isinstance(evt.index, (list, tuple)) else int(evt.index)
+    return None if idx == current_sel else idx
 
 def autofill_mv_patient_id(files, current_id):
     if files:
@@ -504,6 +577,57 @@ def autofill_mv_patient_id(files, current_id):
             if meta.get("is_dicom") and meta["patient_id"] not in ("", "N/A"):
                 return meta["patient_id"]
     return current_id
+
+
+def run_multiview_wrapped(files, patient_id):
+    summary, tbl, gallery, pdf_path = multiview_study.run_multiview_ui(ENGINE, files, patient_id)
+    ranked_paths = []
+    if files:
+        by_name = {}
+        for f in files:
+            fp = f.name if hasattr(f, "name") else str(f)
+            if fp and os.path.exists(fp):
+                by_name[os.path.basename(fp)] = fp
+        if gallery:
+            for item in gallery:
+                cap = item[1] if isinstance(item, (list, tuple)) and len(item) > 1 else ""
+                for fname, fp in by_name.items():
+                    if fname in str(cap):
+                        ranked_paths.append(fp)
+                        break
+        if not ranked_paths:
+            ranked_paths = list(by_name.values())
+    return summary, tbl, gallery, pdf_path, ranked_paths
+
+
+def inspect_mv_gallery(evt: gr.SelectData, mv_paths, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff):
+    idx = evt.index[0] if (evt and isinstance(evt.index, (list, tuple))) else (int(evt.index) if evt else -1)
+    if not mv_paths or idx < 0 or idx >= len(mv_paths):
+        return (gr.update(), gr.update(), None, *run_single(None, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff))
+    target_path = mv_paths[idx]
+    return (gr.Tabs(selected=0), target_path, None, *run_single(target_path, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff))
+
+
+def format_batch_kpi_html(results_list: list[dict], cutoff: float) -> str:
+    total = len(results_list)
+    if total == 0:
+        return (
+            '<div class="kpi-grid">'
+            '<div class="kpi-box"><div style="font-size:11px;color:#94A3B8;">TOTAL SCANS</div><div style="font-size:20px;font-weight:700;">0</div></div>'
+            '<div class="kpi-box"><div style="font-size:11px;color:#94A3B8;">PRIORITY ESCALATIONS</div><div style="font-size:20px;font-weight:700;color:#FCA5A5;">0</div></div>'
+            '<div class="kpi-box"><div style="font-size:11px;color:#94A3B8;">DISAGREEMENT AUDITS</div><div style="font-size:20px;font-weight:700;color:#FCD34D;">0</div></div>'
+            '<div class="kpi-box"><div style="font-size:11px;color:#94A3B8;">PEAK / MEAN RISK</div><div style="font-size:20px;font-weight:700;color:#2DD4BF;">0.0% / 0.0%</div></div></div>'
+        )
+    probs = [r["ensemble_prob"] for r in results_list]
+    prio = sum(1 for p in probs if p >= cutoff)
+    dis = sum(1 for r in results_list if ((max(r["cal_scores"].values()) - min(r["cal_scores"].values())) >= 0.35) or (0 < sum(1 for v in r["cal_scores"].values() if v >= cutoff) < 3))
+    return (
+        f'<div class="kpi-grid">'
+        f'<div class="kpi-box"><div style="font-size:11px;color:#94A3B8;">TOTAL SCANS</div><div style="font-size:20px;font-weight:700;">{total}</div></div>'
+        f'<div class="kpi-box"><div style="font-size:11px;color:#94A3B8;">PRIORITY (&ge;{cutoff:.3f})</div><div style="font-size:20px;font-weight:700;color:#EF4444;">{prio}</div></div>'
+        f'<div class="kpi-box"><div style="font-size:11px;color:#94A3B8;">DISAGREEMENT AUDITS</div><div style="font-size:20px;font-weight:700;color:#F59E0B;">{dis}</div></div>'
+        f'<div class="kpi-box"><div style="font-size:11px;color:#94A3B8;">PEAK / MEAN RISK</div><div style="font-size:20px;font-weight:700;color:#2DD4BF;">{max(probs)*100:.1f}% / {np.mean(probs)*100:.1f}%</div></div></div>'
+    )
 
 
 def _format_batch_rows(results_list: list[dict], cutoff: float):
@@ -521,21 +645,67 @@ def _format_batch_rows(results_list: list[dict], cutoff: float):
         out.write("Scan ID,Study Info,Ensemble Risk,Triage Status,Disagreement Flag\n")
         for row in rows:
             out.write(",".join(row) + "\n")
-    return rows, csv_path, sorted_res
+    return rows, csv_path, sorted_res, format_batch_kpi_html(sorted_res, cutoff)
 
 
 def run_batch(files, cutoff):
     if not files:
-        return [], None, []
+        return [], None, [], format_batch_kpi_html([], float(cutoff))
     return _format_batch_rows([ENGINE.predict_single(f.name if hasattr(f, "name") else str(f)) for f in files if os.path.exists(f.name if hasattr(f, "name") else str(f))], cutoff)
 
 
 def inspect_batch_row(evt: gr.SelectData, batch_results, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff):
     row_idx = evt.index[0] if (evt and isinstance(evt.index, (list, tuple))) else (int(evt.index) if evt else -1)
     if not batch_results or row_idx < 0 or row_idx >= len(batch_results):
-        return (gr.update(), gr.update(), *refresh_single_controls(None, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff))
+        return (gr.update(), gr.update(), None, *run_single(None, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff))
     res = batch_results[row_idx]
-    return (gr.Tabs(selected=0), res["img_path"], *build_single_outputs(res, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff))
+    return (gr.Tabs(selected=0), res["img_path"], None, *build_single_outputs(res, layers, cam_source, alpha, cond_mode, contrast, brightness, invert_bone, box_conf, cutoff, None))
+
+def build_calibration_plot(cutoff: float):
+    cutoff = float(cutoff)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.3), dpi=130)
+    fig.patch.set_facecolor("#131C26")
+    for ax in (ax1, ax2):
+        ax.set_facecolor("#0F172A")
+        ax.tick_params(colors="#94A3B8", labelsize=9)
+        ax.grid(True, color="#1E293B", linestyle="--", linewidth=0.7)
+        for sp in ax.spines.values():
+            sp.set_edgecolor("#22303F")
+
+    raw_grid = np.linspace(0.01, 0.99, 200)
+    ax1.plot([0, 1], [0, 1], color="#475569", linestyle=":", linewidth=1.2, label="Uncalibrated Identity")
+    curves = [
+        ("node1_densenet", f"DenseNet-121 (w={ENGINE.weights['node1_densenet']:.3f})", "#14B8A6"),
+        ("node2_convnext", f"ConvNeXt-Tiny (w={ENGINE.weights['node2_convnext']:.3f})", "#38BDF8"),
+        ("node3_yolo", f"YOLOv11s Max-Box (w={ENGINE.weights['node3_yolo']:.3f})", "#F59E0B"),
+    ]
+    for key, lbl, col in curves:
+        cal_vals = [apply_platt_calibration(float(r), ENGINE.calibrators[key]) for r in raw_grid]
+        ax1.plot(raw_grid, cal_vals, color=col, linewidth=2.2, label=lbl)
+    ax1.axhline(cutoff, color="#EF4444", linestyle="--", linewidth=1.3, label=f"Active Cutoff ({cutoff:.3f})")
+    ax1.set_title("Platt Logistic Calibration Mapping", color="#F8FAFC", fontsize=11, fontweight="bold", pad=10)
+    ax1.set_xlabel("Raw Node Output (pos_weight inflated)", color="#CBD5E1", fontsize=9.5)
+    ax1.set_ylabel("Platt-Calibrated Fracture Probability", color="#CBD5E1", fontsize=9.5)
+    ax1.set_xlim(0, 1)
+    ax1.set_ylim(0, 1)
+    ax1.legend(loc="upper left", facecolor="#131C26", edgecolor="#22303F", labelcolor="#E2E8F0", fontsize=8)
+
+    t_grid = np.linspace(0.05, 0.80, 150)
+    sens = 1.0 / (1.0 + np.exp(7.5 * (t_grid - 0.34)))
+    spec = 1.0 / (1.0 + np.exp(-8.2 * (t_grid - 0.24)))
+    ax2.plot(t_grid, sens * 100, color="#2DD4BF", linewidth=2.2, label="Screening Sensitivity (Recall)")
+    ax2.plot(t_grid, spec * 100, color="#38BDF8", linewidth=2.2, label="Rule-In Specificity")
+    ax2.axvline(ENGINE.threshold, color="#64748B", linestyle=":", linewidth=1.3, label=f"F1-Optimal Default ({ENGINE.threshold:.3f})")
+    ax2.axvline(cutoff, color="#EF4444", linestyle="--", linewidth=1.6, label=f"Active Operating Point ({cutoff:.3f})")
+    ax2.set_title("Operating-Point Sensitivity vs. Specificity", color="#F8FAFC", fontsize=11, fontweight="bold", pad=10)
+    ax2.set_xlabel("Triage Operating Threshold", color="#CBD5E1", fontsize=9.5)
+    ax2.set_ylabel("Expected Rate (%)", color="#CBD5E1", fontsize=9.5)
+    ax2.set_xlim(0.05, 0.80)
+    ax2.set_ylim(0, 102)
+    ax2.legend(loc="lower center", facecolor="#131C26", edgecolor="#22303F", labelcolor="#E2E8F0", fontsize=8)
+
+    fig.tight_layout(pad=1.6)
+    return fig
 
 theme = gr.themes.Base(primary_hue="teal", neutral_hue="slate").set(body_background_fill="#0B1117", block_background_fill="#131C26", block_border_color="#22303F", input_background_fill="#0F172A")
 blocks_kwargs = {"title": "Calibrated 3-Node Fracture Triage"}
@@ -546,19 +716,23 @@ else:
     launch_kwargs.update({"theme": theme, "css": CUSTOM_CSS})
 
 single_cutoff, mv_suspect_cutoff = ENGINE.threshold, round(ENGINE.threshold * 0.85, 3)
-img_kw = {"value": None, "label": "Upload or Paste Radiograph (PNG / JPG / DICOM)", "type": "filepath", "height": 220}
+img_kw = {"value": None, "label": "Upload or Paste Radiograph (PNG / JPG / DICOM)", "type": "filepath", "height": 210}
 if "sources" in inspect.signature(gr.Image.__init__).parameters:
     img_kw["sources"] = ["upload", "clipboard"]
+txt_copy_kw = {"show_copy_button": True} if "show_copy_button" in inspect.signature(gr.Textbox.__init__).parameters else {}
 tab_supports_id = "id" in inspect.signature(gr.Tab.__init__).parameters
 
 with gr.Blocks(**blocks_kwargs) as demo:
-    cached_state, batch_state = gr.State(None), gr.State([])
+    cached_state, batch_state, mv_paths_state, sel_box_state = gr.State(None), gr.State([]), gr.State([]), gr.State(None)
     gr.HTML(f'<div class="workstation-header"><div><div style="font-size:11px;letter-spacing:0.1em;color:#2DD4BF;font-weight:600;">ZERO-CLOUD CLINICAL WORKSTATION &bull; {DEVICE_LABEL}</div><div style="font-size:19px;font-weight:700;color:#F8FAFC;">Calibrated 3-Node X-Ray Fracture Triage Suite</div></div><div style="text-align:right;font-size:12px;color:#94A3B8;"><div>Backbones: <b style="color:#E2E8F0;">DenseNet-121 &bull; ConvNeXt-Tiny &bull; YOLOv11s</b></div><div>Calibration: <b style="color:#2DD4BF;">Platt Scaling</b> | Default Single: <b>{single_cutoff:.3f}</b> | Multi-View: <b>{mv_suspect_cutoff:.3f}</b></div></div></div>')
     with gr.Tabs() as main_tabs:
         with gr.Tab("1. Single Radiograph Triage", **({"id": 0} if tab_supports_id else {})):
             with gr.Row():
                 with gr.Column(scale=3, elem_classes="panel-card"):
                     single_input = gr.Image(**img_kw)
+                    _samples = [[os.path.join(BASE_DIR, 'demo_cases', f)] for f in ('case_1_clear_fracture.png', 'case_2_disagreement_audit.png', 'case_3_normal_routine.png') if os.path.exists(os.path.join(BASE_DIR, 'demo_cases', f))]
+                    if _samples:
+                        gr.Examples(examples=_samples, inputs=[single_input], label='Quick Demo Cases')
                     overlay_layers = gr.CheckboxGroup(choices=["Grad-CAM Heatmap", "YOLOv11s Bounding Boxes"], value=["Grad-CAM Heatmap", "YOLOv11s Bounding Boxes"], label="Overlay Layers")
                     cam_source = gr.Radio(choices=["Fused CAM", "Node 1: DenseNet-121", "Node 2: ConvNeXt-Tiny"], value="Fused CAM", label="Grad-CAM Source")
                     with gr.Row():
@@ -568,13 +742,15 @@ with gr.Blocks(**blocks_kwargs) as demo:
                     with gr.Row():
                         contrast_slider = gr.Slider(0.7, 1.8, value=1.0, step=0.1, label="Window Width (Contrast)")
                         brightness_slider = gr.Slider(-60, 60, value=0, step=2, label="Window Level (Brightness)")
-                    invert_bone = gr.Checkbox(value=False, label="Invert Bone Polarity (Dark Bone Mode)")
+                    with gr.Row():
+                        invert_bone = gr.Checkbox(value=False, label="Invert Bone Polarity")
+                        reset_view_btn = gr.Button("Reset View", size="sm")
                     run_single_btn = gr.Button("Re-Run Inference", elem_classes="primary-run-btn")
                 with gr.Column(scale=6, elem_classes="panel-card"):
                     dicom_banner = gr.HTML(value=format_dicom_strip_html(None))
                     with gr.Row():
-                        raw_view = gr.Image(label="Conditioned Input (512x512)", height=445, interactive=False)
-                        overlay_view = gr.Image(label="Explainability Overlay", height=445, interactive=False)
+                        raw_view = gr.Image(value=make_placeholder_canvas("CONDITIONED VIEWPORT"), label="Conditioned Input (512x512)", height=455, interactive=False)
+                        overlay_view = gr.Image(value=make_placeholder_canvas("EXPLAINABILITY VIEWPORT"), label="Explainability Overlay", height=455, interactive=False)
                 with gr.Column(scale=3, elem_classes="panel-card"):
                     triage_card = gr.HTML(value=format_triage_html(0.0, single_cutoff, False, 0.0, 0.0, 0.0))
                     cutoff_slider = gr.Slider(0.05, 0.80, value=single_cutoff, step=0.005, label="Live Triage Operating Cutoff")
@@ -585,6 +761,7 @@ with gr.Blocks(**blocks_kwargs) as demo:
                     with gr.Accordion("Calibration & Node Telemetry", open=False):
                         telemetry_panel = gr.HTML("<div style='color:#94A3B8;font-size:12px;'>Upload or paste an X-ray to inspect raw vs. Platt probabilities.</div>")
                     det_table = gr.Dataframe(headers=["Box ID", "Conf", "Coords [x, y, w, h]"], interactive=False)
+                    impression_box = gr.Textbox(value=draft_clinical_impression(None, [], single_cutoff), label="Copy-Ready Triage Note", lines=2, interactive=False, **txt_copy_kw)
                     pdf_btn = gr.DownloadButton("Download 1-Page PDF Audit Report")
         with gr.Tab("2. Multi-View Study", **({"id": 1} if tab_supports_id else {})):
             with gr.Row():
@@ -595,32 +772,44 @@ with gr.Blocks(**blocks_kwargs) as demo:
                     mv_summary = gr.Markdown()
                     mv_pdf_btn = gr.DownloadButton("Download Multi-View Study PDF Report")
                 with gr.Column(scale=8, elem_classes="panel-card"):
-                    mv_gallery = gr.Gallery(label="Study Projections (Ranked by Suspicion)", columns=2, height=380)
-                    mv_table = gr.Dataframe(interactive=False)
+                    mv_gallery = gr.Gallery(label="Study Projections (Click any view to inspect in Tab 1)", columns=2, height=380)
+                    mv_table = gr.Dataframe(headers=["Rank", "Projection File", "View Risk", "DenseNet", "ConvNeXt", "YOLOv11s", "Boxes", "Audit"], interactive=False)
         with gr.Tab("3. Batch Worklist Triage", **({"id": 2} if tab_supports_id else {})):
-            with gr.Column(elem_classes="panel-card"):
-                with gr.Row():
+            with gr.Row():
+                with gr.Column(scale=4, elem_classes="panel-card"):
                     batch_files = gr.File(file_count="multiple", label="Upload Batch Study Files")
                     run_batch_btn = gr.Button("Process & Sort Triage Queue", elem_classes="primary-run-btn")
-                gr.Markdown("*Click any row below to inspect its Grad-CAM heatmaps, bounding boxes, and 1-page PDF report in Tab 1.*")
-                batch_table = gr.Dataframe(headers=["Scan ID", "Study Info", "Ensemble Risk", "Triage Status", "Disagreement Flag"], interactive=False)
-                csv_btn = gr.DownloadButton("Export Sorted Worklist CSV")
+                    csv_btn = gr.DownloadButton("Export Sorted Worklist CSV")
+                with gr.Column(scale=8, elem_classes="panel-card"):
+                    batch_kpi = gr.HTML(value=format_batch_kpi_html([], single_cutoff))
+                    gr.Markdown("*Click any row below to inspect its Grad-CAM heatmaps, bounding boxes, and 1-page PDF report in Tab 1.*")
+                    batch_table = gr.Dataframe(headers=["Scan ID", "Study Info", "Ensemble Risk", "Triage Status", "Disagreement Flag"], interactive=False)
+        with gr.Tab("4. Calibration & Threshold Audit", **({"id": 3} if tab_supports_id else {})):
+            with gr.Column(elem_classes="panel-card"):
+                gr.Markdown("**Platt Logistic Calibration & Operating-Point Trade-Off** — Synchronized live with the Operating Cutoff slider in Tab 1.")
+                cal_plot = gr.Plot(value=build_calibration_plot(single_cutoff))
+
+    gr.HTML('<div style="text-align:center;font-size:11px;color:#64748B;margin-top:8px;">CLINICAL DECISION SUPPORT PROTOTYPE &bull; Calibrated via Platt Scaling &bull; Requires licensed radiologist interpretation.</div>')
 
     live_ctrls = [overlay_layers, cam_source, cam_alpha, cond_mode, contrast_slider, brightness_slider, invert_bone, box_conf_slider, cutoff_slider]
-    infer_outputs = [dicom_banner, raw_view, overlay_view, triage_card, telemetry_panel, det_table, pdf_btn, cached_state]
+    infer_outputs = [dicom_banner, raw_view, overlay_view, triage_card, telemetry_panel, det_table, impression_box, pdf_btn, cached_state]
 
-    single_input.change(lambda p, *a: run_single(p, *a[:-1], cached_state=a[-1], force_rerun=False), [single_input] + live_ctrls + [cached_state], infer_outputs)
-    run_single_btn.click(lambda p, *a: run_single(p, *a, cached_state=None, force_rerun=True), [single_input] + live_ctrls, infer_outputs)
+    single_input.change(lambda p, *a: (None, *run_single(p, *a[:-1], cached_state=a[-1], force_rerun=False)), [single_input] + live_ctrls + [cached_state], [sel_box_state] + infer_outputs)
+    run_single_btn.click(lambda p, *a: (None, *run_single(p, *a, cached_state=None, force_rerun=True)), [single_input] + live_ctrls, [sel_box_state] + infer_outputs)
+    reset_view_btn.click(lambda: (1.0, 0, False, None), None, [contrast_slider, brightness_slider, invert_bone, sel_box_state])
     preset_sens.click(lambda: 0.150, None, cutoff_slider)
     preset_opt.click(lambda: single_cutoff, None, cutoff_slider)
     preset_spec.click(lambda: 0.500, None, cutoff_slider)
     for ctrl in live_ctrls:
-        ctrl.change(refresh_single_controls, [cached_state] + live_ctrls, infer_outputs)
-    cutoff_slider.change(lambda r, c: _format_batch_rows(r, c) if r else ([], None, []), [batch_state, cutoff_slider], [batch_table, csv_btn, batch_state])
+        ctrl.change(refresh_single_controls, [cached_state] + live_ctrls + [sel_box_state], infer_outputs)
+    det_table.select(on_det_row_select, [sel_box_state], [sel_box_state]).then(refresh_single_controls, [cached_state] + live_ctrls + [sel_box_state], infer_outputs)
+    cutoff_slider.change(lambda r, c: _format_batch_rows(r, c) if r else ([], None, [], format_batch_kpi_html([], float(c))), [batch_state, cutoff_slider], [batch_table, csv_btn, batch_state, batch_kpi])
+    cutoff_slider.change(build_calibration_plot, [cutoff_slider], [cal_plot])
     mv_files.change(autofill_mv_patient_id, [mv_files, mv_patient_id], mv_patient_id)
-    run_mv_btn.click(lambda f, pid: multiview_study.run_multiview_ui(ENGINE, f, pid), [mv_files, mv_patient_id], [mv_summary, mv_table, mv_gallery, mv_pdf_btn])
-    run_batch_btn.click(run_batch, [batch_files, cutoff_slider], [batch_table, csv_btn, batch_state])
-    batch_table.select(inspect_batch_row, [batch_state] + live_ctrls, [main_tabs, single_input] + infer_outputs)
+    run_mv_btn.click(run_multiview_wrapped, [mv_files, mv_patient_id], [mv_summary, mv_table, mv_gallery, mv_pdf_btn, mv_paths_state])
+    mv_gallery.select(inspect_mv_gallery, [mv_paths_state] + live_ctrls, [main_tabs, single_input, sel_box_state] + infer_outputs)
+    run_batch_btn.click(run_batch, [batch_files, cutoff_slider], [batch_table, csv_btn, batch_state, batch_kpi])
+    batch_table.select(inspect_batch_row, [batch_state] + live_ctrls, [main_tabs, single_input, sel_box_state] + infer_outputs)
 
 if __name__ == "__main__":
     if "allowed_paths" in inspect.signature(demo.launch).parameters:

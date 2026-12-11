@@ -1,4 +1,4 @@
-import os
+﻿import os
 import datetime
 import tempfile
 import pandas as pd
@@ -67,69 +67,102 @@ def compute_multiview_study(engine, file_paths: list, patient_id: str = "Patient
 
 
 def generate_multiview_pdf(study: dict) -> str:
+    from matplotlib.patches import FancyBboxPatch
+
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf", prefix="multiview_study_")
     pdf_path = tmp.name
     tmp.close()
 
     with PdfPages(pdf_path) as pdf:
-        fig = plt.figure(figsize=(8.5, 11.0))
-        fig.patch.set_facecolor("white")
+        fig = plt.figure(figsize=(8.5, 11.0), dpi=200)
+        fig.patch.set_facecolor("#FFFFFF")
 
-        fig.text(0.06, 0.94, "MULTI-VIEW PATIENT FRACTURE DIAGNOSTIC REPORT", fontsize=14.5, fontweight="bold", color="#0f172a")
+        hdr = FancyBboxPatch((0.0, 0.915), 1.0, 0.085, boxstyle="square,pad=0", transform=fig.transFigure, facecolor="#0F172A", edgecolor="none")
+        acc = FancyBboxPatch((0.0, 0.910), 1.0, 0.005, boxstyle="square,pad=0", transform=fig.transFigure, facecolor="#0D9488", edgecolor="none")
+        fig.patches.extend([hdr, acc])
+
+        fig.text(0.05, 0.958, "RADIOLOGY AI TRIAGE — MULTI-VIEW STUDY REPORT", fontsize=14, fontweight="bold", color="#F8FAFC")
         fig.text(
-            0.06, 0.915,
-            f"Generated: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  |  Study ID: {study['patient_id']}  |  Views: {study['num_views']}",
-            fontsize=9.5, color="#475569",
+            0.05, 0.930,
+            f"Study ID: {study['patient_id']}   |   Projections: {study['num_views']}   |   Generated: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            fontsize=8.8, color="#94A3B8",
         )
 
-        color_map = {"HIGH": "#b91c1c", "BORDERLINE": "#b45309", "NORMAL": "#15803d"}
-        verdict_color = color_map.get(study["triage_level"], "#0f172a")
-        fig.text(0.06, 0.87, f"STUDY VERDICT: {study['diagnosis']}", fontsize=12.5, fontweight="bold", color=verdict_color)
+        palette = {
+            "HIGH": ("#FEF2F2", "#FCA5A5", "#DC2626"),
+            "BORDERLINE": ("#FFFBEB", "#FCD34D", "#D97706"),
+            "NORMAL": ("#ECFDF5", "#6EE7B7", "#059669"),
+        }
+        bg_c, bd_c, fg_c = palette.get(study["triage_level"], ("#F8FAFC", "#CBD5E1", "#0F172A"))
+        card = FancyBboxPatch((0.05, 0.785), 0.90, 0.105, boxstyle="round,pad=0.008,rounding_size=0.012", transform=fig.transFigure, facecolor=bg_c, edgecolor=bd_c, linewidth=1.2)
+        stripe = FancyBboxPatch((0.05, 0.785), 0.010, 0.105, boxstyle="square,pad=0", transform=fig.transFigure, facecolor=fg_c, edgecolor="none")
+        fig.patches.extend([card, stripe])
+
+        fig.text(0.075, 0.865, "MULTI-VIEW AGGREGATED TRIAGE VERDICT", fontsize=8.5, fontweight="bold", color=fg_c)
+        fig.text(0.075, 0.835, study["diagnosis"], fontsize=12, fontweight="bold", color="#0F172A")
         fig.text(
-            0.06, 0.842,
-            f"Compiled Patient Fracture Probability: {study['patient_prob']*100:.2f}%  "
-            f"(Peak View: {study['peak_prob']*100:.2f}%, Corroboration Boost: +{study['corroboration_boost']*100:.2f}%)",
-            fontsize=10, color="#1e293b",
-        )
-        fig.text(
-            0.06, 0.818,
-            f"High-Sensitivity Suspect Cutoff: {study['suspect_threshold']*100:.1f}%  |  "
-            f"Borderline Review Cutoff: {study['review_threshold']*100:.1f}%  |  "
-            f"Primary Suspect View: {study['peak_view']['file_name']}",
-            fontsize=9.2, color="#334155",
+            0.075, 0.803,
+            f"Compiled Patient Risk: {study['patient_prob']*100:.1f}%   |   Peak View ({study['peak_view']['file_name'][:20]}): {study['peak_prob']*100:.1f}% "
+            f"(+{study['corroboration_boost']*100:.1f}% boost)   |   Suspect Cutoff: {study['suspect_threshold']*100:.1f}%",
+            fontsize=8.3, color="#334155",
         )
 
+        fig.text(0.05, 0.752, "1. RANKED STUDY PROJECTIONS (EXPLAINABILITY OVERLAYS)", fontsize=10, fontweight="bold", color="#0F172A")
         n_show = min(4, study["num_views"])
         gap = 0.02
-        total_w = 0.88 - gap * (n_show - 1)
-        ax_w = total_w / n_show
+        ax_w = (0.90 - gap * (n_show - 1)) / n_show
         for idx in range(n_show):
             v = study["views"][idx]
-            ax = fig.add_axes([0.06 + idx * (ax_w + gap), 0.56, ax_w, 0.22])
+            ax = fig.add_axes([0.05 + idx * (ax_w + gap), 0.535, ax_w, 0.195])
             ax.imshow(v["fused_overlay"])
-            ax.set_title(f"#{idx+1}: {v['file_name'][:16]}\nProb: {v['ensemble_prob']*100:.1f}%", fontsize=8.5, fontweight="bold")
-            ax.axis("off")
-
-        y_cursor = 0.51
-        fig.text(0.06, y_cursor, "Per-Projection Calibrated Ensemble Breakdown (Ranked by Suspicion)", fontsize=10.5, fontweight="bold", color="#0f172a")
-        y_cursor -= 0.026
-        for idx, v in enumerate(study["views"][:14], start=1):
+            role = "PEAK ANCHOR" if idx == 0 else f"RANK #{idx+1}"
+            ax.set_title(f"{role}: {v['file_name'][:15]}\nRisk: {v['ensemble_prob']*100:.1f}%", fontsize=8, fontweight="bold", color="#0F172A", pad=4)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            for spine in ax.spines.values():
+                spine.set_edgecolor("#DC2626" if idx == 0 and study["triage_level"] != "NORMAL" else "#CBD5E1")
+                spine.set_linewidth(1.5 if idx == 0 else 1.0)
+        fig.text(0.05, 0.495, "2. PER-PROJECTION CALIBRATED ENSEMBLE BREAKDOWN", fontsize=10, fontweight="bold", color="#0F172A")
+        table_rows = []
+        for idx, v in enumerate(study["views"][:10], start=1):
             cs = v["cal_scores"]
             n1 = f"{cs['node1_densenet']*100:.1f}%" if "node1_densenet" in cs else "N/A"
             n2 = f"{cs['node2_convnext']*100:.1f}%" if "node2_convnext" in cs else "N/A"
             n3 = f"{cs['node3_yolo']*100:.1f}%" if "node3_yolo" in cs else "N/A"
-            fig.text(
-                0.06, y_cursor,
-                f"#{idx:<2} {v['file_name'][:24]:<24} | Ens: {v['ensemble_prob']*100:5.1f}% | N1:{n1:>6} | N2:{n2:>6} | N3:{n3:>6} | Boxes:{v['boxes_count']}",
-                fontsize=8.5, family="monospace", color="#1e293b",
-            )
-            y_cursor -= 0.023
+            flag = "REVIEW" if v["flagged_review"] else "CONSENSUS"
+            table_rows.append([f"#{idx}", v["file_name"][:24], f"{v['ensemble_prob']*100:.1f}%", n1, n2, n3, str(v["boxes_count"]), flag])
 
-        fig.text(
-            0.06, 0.05,
-            "Clinical Decision Support Notice: Sensitivity-biased multi-view aggregation. Must be verified by a licensed radiologist.",
-            fontsize=8.5, color="#64748b",
+        ax_tbl = fig.add_axes([0.05, 0.205, 0.90, 0.275])
+        ax_tbl.axis("off")
+        tbl = ax_tbl.table(
+            cellText=table_rows,
+            colLabels=["Rank", "Projection File", "View Risk", "DenseNet", "ConvNeXt", "YOLOv11s", "Boxes", "Audit"],
+            colWidths=[0.07, 0.30, 0.11, 0.11, 0.11, 0.11, 0.08, 0.11],
+            loc="upper center",
+            cellLoc="center",
         )
+        tbl.auto_set_font_size(False)
+        tbl.set_fontsize(8.0)
+        tbl.scale(1.0, 1.38)
+        for (r, c), cell in tbl.get_celld().items():
+            cell.set_edgecolor("#E2E8F0")
+            if r == 0:
+                cell.set_facecolor("#1E293B")
+                cell.get_text().set_color("#F8FAFC")
+                cell.get_text().set_weight("bold")
+            else:
+                cell.set_facecolor("#FFFFFF" if r % 2 == 1 else "#F8FAFC")
+                if c == 1:
+                    cell.get_text().set_ha("left")
+                if c == 2:
+                    cell.get_text().set_weight("bold")
+
+        sign_box = FancyBboxPatch((0.05, 0.075), 0.90, 0.105, boxstyle="round,pad=0.008,rounding_size=0.01", transform=fig.transFigure, facecolor="#F8FAFC", edgecolor="#CBD5E1", linewidth=1.0)
+        fig.patches.append(sign_box)
+        fig.text(0.068, 0.158, "3. RADIOLOGIST CLINICAL REVIEW & SIGN-OFF", fontsize=8.8, fontweight="bold", color="#0F172A")
+        fig.text(0.068, 0.125, "Clinical Impression: ____________________________________________________________________________", fontsize=8.3, color="#334155")
+        fig.text(0.068, 0.092, "Radiologist Signature: ___________________________    License / ID: _______________    Date: ___________", fontsize=8.3, color="#334155")
+        fig.text(0.05, 0.042, "CLINICAL DECISION SUPPORT ONLY — Peak-anchored damped corroboration across calibrated nodes. Requires radiologist sign-off.", fontsize=7.8, color="#64748B")
         pdf.savefig(fig)
         plt.close(fig)
 

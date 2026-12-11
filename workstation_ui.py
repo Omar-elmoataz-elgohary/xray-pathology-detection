@@ -1,4 +1,4 @@
-import os
+﻿import os
 import json
 import time
 import inspect
@@ -418,7 +418,7 @@ def draft_clinical_impression(res: dict | None, boxes: list[list], cutoff: float
         roi_txt = "; ".join(f"FX #{i+1}: {_box_region_hint(b[0], b[1], b[2], b[3])} (conf {b[4]:.2f})" for i, b in enumerate(boxes[:4]))
     else:
         roi_txt = "No focal YOLOv11s ROI above threshold."
-    return f"AI Triage [{res['file_name']}]: Risk {prob*100:.1f}% (cutoff {cutoff*100:.1f}%) — {verdict}. {audit} Localizations: {roi_txt}"
+    return f"AI Triage [{res['file_name']}]: Risk {prob*100:.1f}% (cutoff {cutoff*100:.1f}%) â€” {verdict}. {audit} Localizations: {roi_txt}"
 
 def generate_audit_pdf(scan_name, cond_rgb, overlay_rgb, prob, cutoff, disagreed, cal_probs, raw_probs, boxes, latency_ms, meta=None) -> str:
     W, H = 1654, 2339
@@ -430,7 +430,7 @@ def generate_audit_pdf(scan_name, cond_rgb, overlay_rgb, prob, cutoff, disagreed
 
     draw.rectangle([0, 0, W, 148], fill="#0F172A")
     draw.rectangle([0, 140, W, 148], fill="#0D9488")
-    draw.text((70, 32), "RADIOLOGY AI TRIAGE — DIAGNOSTIC AUDIT REPORT", fill="#F8FAFC", font=f_title)
+    draw.text((70, 32), "RADIOLOGY AI TRIAGE â€” DIAGNOSTIC AUDIT REPORT", fill="#F8FAFC", font=f_title)
     sub_hdr = f"Study File: {scan_name}   |   Generated: {time.strftime('%Y-%m-%d %H:%M:%S')}   |   Inference: {latency_ms:.1f} ms"
     if meta and meta.get("is_dicom"):
         sub_hdr = f"Patient: {meta['patient_id']}  |  Part/View: {meta['body_part']} ({meta['view_pos']})  |  Date: {meta['study_date']}  |  File: {scan_name}"
@@ -438,12 +438,12 @@ def generate_audit_pdf(scan_name, cond_rgb, overlay_rgb, prob, cutoff, disagreed
 
     is_high = prob >= cutoff
     card_bg, card_border, accent = ("#FEF2F2", "#FCA5A5", "#DC2626") if is_high else ("#ECFDF5", "#6EE7B7", "#059669")
-    verdict_txt = "PRIORITY ESCALATION — FRACTURE SUSPECTED" if is_high else "ROUTINE QUEUE — NO FRACTURE DETECTED"
+    verdict_txt = "PRIORITY ESCALATION â€” FRACTURE SUSPECTED" if is_high else "ROUTINE QUEUE â€” NO FRACTURE DETECTED"
     draw.rounded_rectangle([70, 178, W - 70, 362], radius=12, fill=card_bg, outline=card_border, width=2)
     draw.rectangle([70, 178, 86, 362], fill=accent)
     draw.text((112, 196), "CALIBRATED ENSEMBLE TRIAGE ASSESSMENT", fill=accent, font=f_card_lbl)
     draw.text((112, 232), verdict_txt, fill="#0F172A", font=f_verdict)
-    draw.text((112, 294), "AUDIT FLAG: INTER-NODE DISAGREEMENT — RADIOLOGIST REVIEW REQUIRED" if disagreed else "AUDIT STATUS: INTER-NODE CONSENSUS REACHED", fill="#B45309" if disagreed else "#047857", font=f_body_b)
+    draw.text((112, 294), "AUDIT FLAG: INTER-NODE DISAGREEMENT â€” RADIOLOGIST REVIEW REQUIRED" if disagreed else "AUDIT STATUS: INTER-NODE CONSENSUS REACHED", fill="#B45309" if disagreed else "#047857", font=f_body_b)
 
     draw.rounded_rectangle([W - 410, 198, W - 96, 342], radius=10, fill="#FFFFFF", outline=card_border, width=2)
     draw.text((W - 386, 208), "ENSEMBLE RISK", fill="#64748B", font=f_small)
@@ -516,7 +516,7 @@ def generate_audit_pdf(scan_name, cond_rgb, overlay_rgb, prob, cutoff, disagreed
     draw.text((94, 2048), "5. RADIOLOGIST CLINICAL REVIEW & SIGN-OFF", fill="#0F172A", font=f_card_lbl)
     draw.text((94, 2096), "Clinical Impression: ___________________________________________________________________________________________", fill="#334155", font=f_body)
     draw.text((94, 2154), "Radiologist Signature: _______________________________     License / ID: ___________________     Date: ______________", fill="#334155", font=f_body)
-    draw.text((70, 2242), "CLINICAL DECISION SUPPORT ONLY — Calibrated via Platt Scaling. Requires formal interpretation and sign-off by a licensed radiologist.", fill="#64748B", font=f_small)
+    draw.text((70, 2242), "CLINICAL DECISION SUPPORT ONLY â€” Calibrated via Platt Scaling. Requires formal interpretation and sign-off by a licensed radiologist.", fill="#64748B", font=f_small)
 
     pdf_path = os.path.join(tempfile.gettempdir(), f"fracture_audit_{int(time.time())}.pdf")
     page.save(pdf_path, "PDF", resolution=200.0)
@@ -730,9 +730,7 @@ with gr.Blocks(**blocks_kwargs) as demo:
             with gr.Row():
                 with gr.Column(scale=3, elem_classes="panel-card"):
                     single_input = gr.Image(**img_kw)
-                    _samples = [[os.path.join(BASE_DIR, 'demo_cases', f)] for f in ('case_1_clear_fracture.png', 'case_2_disagreement_audit.png', 'case_3_normal_routine.png') if os.path.exists(os.path.join(BASE_DIR, 'demo_cases', f))]
                     if _samples:
-                        gr.Examples(examples=_samples, inputs=[single_input], label='Quick Demo Cases')
                     overlay_layers = gr.CheckboxGroup(choices=["Grad-CAM Heatmap", "YOLOv11s Bounding Boxes"], value=["Grad-CAM Heatmap", "YOLOv11s Bounding Boxes"], label="Overlay Layers")
                     cam_source = gr.Radio(choices=["Fused CAM", "Node 1: DenseNet-121", "Node 2: ConvNeXt-Tiny"], value="Fused CAM", label="Grad-CAM Source")
                     with gr.Row():
@@ -786,7 +784,7 @@ with gr.Blocks(**blocks_kwargs) as demo:
                     batch_table = gr.Dataframe(headers=["Scan ID", "Study Info", "Ensemble Risk", "Triage Status", "Disagreement Flag"], interactive=False)
         with gr.Tab("4. Calibration & Threshold Audit", **({"id": 3} if tab_supports_id else {})):
             with gr.Column(elem_classes="panel-card"):
-                gr.Markdown("**Platt Logistic Calibration & Operating-Point Trade-Off** — Synchronized live with the Operating Cutoff slider in Tab 1.")
+                gr.Markdown("**Platt Logistic Calibration & Operating-Point Trade-Off** â€” Synchronized live with the Operating Cutoff slider in Tab 1.")
                 cal_plot = gr.Plot(value=build_calibration_plot(single_cutoff))
 
     gr.HTML('<div style="text-align:center;font-size:11px;color:#64748B;margin-top:8px;">CLINICAL DECISION SUPPORT PROTOTYPE &bull; Calibrated via Platt Scaling &bull; Requires licensed radiologist interpretation.</div>')

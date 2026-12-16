@@ -1,4 +1,4 @@
-﻿import os
+import os
 import datetime
 import tempfile
 import pandas as pd
@@ -122,7 +122,7 @@ def generate_multiview_pdf(study: dict) -> str:
             for spine in ax.spines.values():
                 spine.set_edgecolor("#DC2626" if idx == 0 and study["triage_level"] != "NORMAL" else "#CBD5E1")
                 spine.set_linewidth(1.5 if idx == 0 else 1.0)
-        fig.text(0.05, 0.495, "2. PER-PROJECTION CALIBRATED ENSEMBLE BREAKDOWN", fontsize=10, fontweight="bold", color="#0F172A")
+        fig.text(0.05, 0.488, "2. PER-PROJECTION CALIBRATED ENSEMBLE BREAKDOWN", fontsize=10, fontweight="bold", color="#0F172A")
         table_rows = []
         for idx, v in enumerate(study["views"][:10], start=1):
             cs = v["cal_scores"]
